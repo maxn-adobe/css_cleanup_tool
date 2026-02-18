@@ -4,47 +4,50 @@ import { getMediaQuerySortKey } from '../lib/media-query.js';
 import { getOutputPath } from '../lib/output.js';
 
 /**
- * Merges duplicate media queries and moves them to the end of the file.
- * Sorted from smallest to largest viewport (max-width first, then min-width).
+ * Merges duplicate media queries and preserves document order (each merged block
+ * is emitted at the position of its first occurrence). This avoids cascade bugs
+ * where rules that originally appeared after a media query would be overridden
+ * when media were moved to the end of the file.
  * Writes output to outputPath (default: {filename}_cleanedup.css)
  */
 export function runMergeMQ(root, filePath, outputPath = null) {
-  const mediaByParams = new Map();
-  const nonMediaNodes = [];
+  const mediaByParams = new Map(); // params -> { atRule, firstIndex }
+  const items = []; // { type: 'rule'|'atrule', index, node }
 
-  root.each((node) => {
+  root.each((node, i) => {
     if (node.type === 'atrule' && node.name === 'media') {
       const params = (node.params || '').trim();
-      const key = params;
-      if (!mediaByParams.has(key)) {
-        mediaByParams.set(key, postcss.atRule({ name: 'media', params }));
+      if (!mediaByParams.has(params)) {
+        const atRule = postcss.atRule({ name: 'media', params });
+        mediaByParams.set(params, { atRule, firstIndex: i });
       }
-      const merged = mediaByParams.get(key);
+      const merged = mediaByParams.get(params);
       node.each((child) => {
-        merged.append(child.clone());
+        merged.atRule.append(child.clone());
       });
     } else {
-      nonMediaNodes.push(node.clone());
+      items.push({ type: node.type === 'rule' ? 'rule' : 'atrule', index: i, node: node.clone() });
     }
   });
 
+  const mediaList = [...mediaByParams.entries()].map(([params, { atRule, firstIndex }]) => ({
+    params,
+    atRule,
+    firstIndex,
+  }));
+
+  const byIndex = [
+    ...items.map((it) => ({ index: it.index, type: 'node', node: it.node })),
+    ...mediaList.map((m) => ({ index: m.firstIndex, type: 'media', atRule: m.atRule })),
+  ].sort((a, b) => a.index - b.index);
+
   const newRoot = postcss.root();
-  nonMediaNodes.forEach((n) => newRoot.append(n));
-
-  const sortedMedia = [...mediaByParams.entries()]
-    .sort((a, b) => {
-      const keyA = getMediaQuerySortKey(a[0]);
-      const keyB = getMediaQuerySortKey(b[0]);
-      for (let i = 0; i < Math.max(keyA.length, keyB.length); i += 1) {
-        const va = keyA[i] ?? 0;
-        const vb = keyB[i] ?? 0;
-        if (va !== vb) return va - vb;
-      }
-      return 0;
-    });
-
-  sortedMedia.forEach(([, atRule]) => {
-    newRoot.append(atRule);
+  byIndex.forEach((entry) => {
+    if (entry.type === 'media') {
+      newRoot.append(entry.atRule);
+    } else {
+      newRoot.append(entry.node);
+    }
   });
 
   const output = newRoot.toString();

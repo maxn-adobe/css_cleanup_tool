@@ -5,13 +5,13 @@ A modular CLI tool for transforming and cleaning up CSS files. Supports nesting 
 ## Usage
 
 ```bash
-node scripts/css-cleanup-tool/index.js [command] <file.css>
+node scripts/cleanupCSS/index.js [command] <file.css>
 ```
 
 Or via npm:
 
 ```bash
-npm run css-cleanup-tool -- [command] <file.css>
+npm run cleanupCSS -- [command] <file.css>
 ```
 
 ## Commands
@@ -21,19 +21,20 @@ npm run css-cleanup-tool -- [command] <file.css>
 | `info` | Output basic info about the CSS file (default when no command specified) |
 | `nest-selectors` | Transform flat selectors to nested structure |
 | `combine` | Merge duplicate selectors into a single nested structure |
-| `mergeMQ` | Merge duplicate media queries and move them to end of file (smallest to largest) |
+| `mergeMQ` | Merge duplicate media queries; preserve document order (each block at first occurrence) |
 | `pipeline` | Run all transforms sequentially: nest-selectors → combine → mergeMQ |
+| `pipeline-dir` | Run full pipeline on every `.css` file in a directory (recursive) |
 
 ## Examples
 
 ### Get file info (default)
 ```bash
-node scripts/css-cleanup-tool/index.js express/code/blocks/ax-columns/ax-columns.css
+node scripts/cleanupCSS/index.js express/code/blocks/ax-columns/ax-columns.css
 ```
 
 ### Run a single transform
 ```bash
-node scripts/css-cleanup-tool/index.js nest-selectors express/code/blocks/ax-columns/ax-columns.css
+node scripts/cleanupCSS/index.js nest-selectors express/code/blocks/ax-columns/ax-columns.css
 ```
 
 Output is written to `{filename}_cleanedup.css` (e.g. `ax-columns_cleanedup.css`).
@@ -44,13 +45,25 @@ Output is written to `{filename}_cleanedup.css` (e.g. `ax-columns_cleanedup.css`
 
 ```bash
 # Via node
-node scripts/css-cleanup-tool/index.js pipeline express/code/blocks/ax-columns/ax-columns.css
+node scripts/cleanupCSS/index.js pipeline express/code/blocks/ax-columns/ax-columns.css
 
 # Via npm
-npm run css-cleanup-tool -- pipeline express/code/blocks/ax-columns/ax-columns.css
+npm run cleanupCSS -- pipeline express/code/blocks/ax-columns/ax-columns.css
 ```
 
 This runs nest-selectors → combine → mergeMQ and writes the final result to `ax-columns_cleanedup.css`.
+
+### Run pipeline on all CSS files in a directory (recursive)
+
+Use `pipeline-dir` with a folder path to find every `.css` file under that folder (and subfolders) and run the full pipeline on each. Output files are written next to each source as `{filename}_cleanedup.css`. Files named `*_cleanedup.css` are skipped so the tool does not reprocess its own output.
+
+```bash
+# Via node
+node scripts/cleanupCSS/index.js pipeline-dir ./styles
+
+# Via npm
+npm run cleanupCSS -- pipeline-dir ./styles
+```
 
 ### Run each transform manually
 
@@ -59,7 +72,7 @@ Each command writes to `{filename}_cleanedup.css`. Running steps manually will c
 ## File Structure
 
 ```
-scripts/css-cleanup-tool/
+scripts/cleanupCSS/
 ├── index.js              # CLI entry point, command dispatch
 ├── README.md             # This file
 ├── lib/                  # Shared utilities
@@ -67,6 +80,7 @@ scripts/css-cleanup-tool/
 │   ├── selectors.js      # Selector parsing & nesting logic
 │   ├── combine-tree.js   # Selector tree for combine transform
 │   ├── media-query.js    # Media query sort keys
+│   ├── find-css.js       # Recursive CSS file finder for pipeline-dir
 │   └── output.js         # Output path helpers
 └── commands/             # Command implementations
     ├── info.js
@@ -83,11 +97,11 @@ Converts flat CSS selectors to nested form using `&`:
 - Handles multiple classes, pseudos, and combinators
 
 ### combine
-Merges duplicate selectors so each root-level selector appears only once:
-- Multiple `.section { }` blocks become one with all rules nested inside
-- Preserves cascade order via insert order
+Merges duplicate selectors within each "segment" of the file:
+- Splits the file into segments by document order (alternating runs of rules and at-rules)
+- Merges duplicate selectors only within each run of rules, so rules that originally appeared after a media query still override that media query
+- Multiple `.section { }` blocks in the same segment become one with all rules nested inside
 
 ### mergeMQ
 - Merges duplicate `@media` rules with the same condition
-- Moves all media queries to the end of the file
-- Sorts by viewport: max-width (smallest) → ranges → min-width (largest)
+- Preserves document order: each merged block is emitted at the position of its first occurrence (avoids cascade bugs where rules that override media would otherwise be reordered)
